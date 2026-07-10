@@ -1,0 +1,183 @@
+# Message language: pt_PT or en_US (per-player with PlayerSettings installed)
+locale: pt_PT
+
+general:
+  enabled: true
+  debug: false
+
+radius:
+  mode: "CHUNKS"               # CHUNKS or BLOCKS
+  chunks: 4                    # distance in chunks around player (4 = 9x9 = 81 chunks)
+  blocks: 64                   # if mode=BLOCKS
+
+updates:
+  refresh-interval-ticks: 60   # periodic refresh fallback
+  max-chunks-per-tick: 4       # higher to keep up with the volume
+  max-blockchanges-per-tick: 8000  # needs to be high for dense fake ores
+  async-compute: true
+
+visibility:
+  consider-water-exposed: true
+  consider-lava-exposed: true
+  consider-leaves-exposed: false
+
+randomization:
+  seed-mode: "WORLD"           # WORLD (consistent for all) or PER_PLAYER
+  per-player-salt: true        # adds player UUID hash when seed-mode=PER_PLAYER
+
+overworld:
+  enabled: true
+  base-blocks:
+    - STONE
+    - DEEPSLATE
+  deepslate-y-threshold: 0
+  fake-ores:
+    DIAMOND_ORE:
+      stone-variant: DIAMOND_ORE
+      deepslate-variant: DEEPSLATE_DIAMOND_ORE
+      weight: 2
+      # Vein sizes mimic vanilla: diamond veins are 1-8 blocks
+      min-vein-size: 2
+      max-vein-size: 8
+      min-y: -64
+      max-y: 16
+    IRON_ORE:
+      stone-variant: IRON_ORE
+      deepslate-variant: DEEPSLATE_IRON_ORE
+      weight: 5
+      min-vein-size: 3
+      max-vein-size: 9
+      min-y: -64
+      max-y: 72
+    GOLD_ORE:
+      stone-variant: GOLD_ORE
+      deepslate-variant: DEEPSLATE_GOLD_ORE
+      weight: 3
+      min-vein-size: 2
+      max-vein-size: 9
+      min-y: -64
+      max-y: 32
+    LAPIS_ORE:
+      stone-variant: LAPIS_ORE
+      deepslate-variant: DEEPSLATE_LAPIS_ORE
+      weight: 3
+      min-vein-size: 2
+      max-vein-size: 7
+      min-y: -64
+      max-y: 64
+    COAL_ORE:
+      stone-variant: COAL_ORE
+      deepslate-variant: DEEPSLATE_COAL_ORE
+      weight: 5
+      min-vein-size: 4
+      max-vein-size: 17
+      min-y: 0
+      max-y: 192
+    COPPER_ORE:
+      stone-variant: COPPER_ORE
+      deepslate-variant: DEEPSLATE_COPPER_ORE
+      weight: 4
+      min-vein-size: 4
+      max-vein-size: 10
+      min-y: -16
+      max-y: 112
+    REDSTONE_ORE:
+      stone-variant: REDSTONE_ORE
+      deepslate-variant: DEEPSLATE_REDSTONE_ORE
+      weight: 3
+      min-vein-size: 3
+      max-vein-size: 8
+      min-y: -64
+      max-y: 16
+    EMERALD_ORE:
+      stone-variant: EMERALD_ORE
+      deepslate-variant: DEEPSLATE_EMERALD_ORE
+      weight: 1
+      min-vein-size: 1
+      max-vein-size: 2
+      min-y: -16
+      max-y: 320
+  placement:
+    # VEINS mode: generates realistic ore veins (connected clusters of blocks).
+    # veins-per-chunk: how many fake veins to place per chunk.
+    # Each vein's size is controlled by min/max-vein-size on the ore entry above.
+    # Veins grow into ANY adjacent base block (stone/deepslate), even if exposed to
+    # cave walls — just like real ores. This makes them indistinguishable with X-Ray.
+    # ~60 veins/chunk with the default sizes fills the chunk with ~300-400 fake ore blocks,
+    # spread in realistic clusters that are indistinguishable from real ore veins.
+    mode: "VEINS"              # DENSITY, PERCENT, or VEINS
+    density-per-chunk: 800     # if mode=DENSITY: total fake ore blocks per chunk (scatter mode)
+    percent: 8.0               # if mode=PERCENT: % of eligible hidden blocks (scatter mode)
+    veins-per-chunk: 60        # if mode=VEINS: number of fake veins per chunk
+  # Fake amethyst geodes — spherical structures that look like vanilla geodes.
+  # X-Ray users will see multiple geode signatures underground, unable to tell real from fake.
+  fake-geodes:
+    enabled: true
+    # Probability per chunk (0.10 = 10% chance a chunk gets a fake geode)
+    chance-per-chunk: 0.10
+    min-y: -64
+    max-y: 30
+    # Geode size range (outer radius in blocks)
+    min-radius: 3
+    max-radius: 5
+    # Materials (vanilla geode layers)
+    outer-shell: SMOOTH_BASALT
+    middle-layer: CALCITE
+    inner-block: AMETHYST_BLOCK
+    budding-block: BUDDING_AMETHYST
+    # Chance that an inner amethyst block is budding amethyst instead
+    budding-chance: 0.15
+    # Whether to include amethyst cluster blocks on inner surfaces
+    place-clusters: true
+    cluster-block: AMETHYST_CLUSTER
+
+nether:
+  enabled: true
+  base-blocks:
+    - NETHERRACK
+  fake-ores:
+    ANCIENT_DEBRIS:
+      variant: ANCIENT_DEBRIS
+      weight: 2
+      min-vein-size: 1
+      max-vein-size: 3
+      min-y: 8
+      max-y: 119
+    NETHER_GOLD_ORE:
+      variant: NETHER_GOLD_ORE
+      weight: 3
+      min-vein-size: 2
+      max-vein-size: 6
+      min-y: 10
+      max-y: 117
+    NETHER_QUARTZ_ORE:
+      variant: NETHER_QUARTZ_ORE
+      weight: 4
+      min-vein-size: 3
+      max-vein-size: 8
+      min-y: 10
+      max-y: 117
+  placement:
+    # Nether: fewer veins, more occasional. Ancient debris is rare in vanilla
+    # (1-2 veins per chunk between Y=8-22), so keep it sparse.
+    mode: "VEINS"
+    density-per-chunk: 300     # if mode=DENSITY
+    percent: 6.0               # if mode=PERCENT
+    veins-per-chunk: 8         # if mode=VEINS: occasional veins in nether
+
+worlds:
+  enabled-worlds: []           # empty = all worlds
+  disabled-worlds:
+    - "world_the_end"
+
+permissions:
+  bypass: "antixray.bypass"    # players with this permission see real blocks
+
+triggers:
+  on-block-place: true
+  on-explosion: true
+  on-piston: true
+  # Liquid flow, falling blocks/endermen, fading (fire/ice/snow), leaf decay and
+  # burning blocks can also expose hidden faces — keep on so fake ores revert there too.
+  on-block-update: true
+

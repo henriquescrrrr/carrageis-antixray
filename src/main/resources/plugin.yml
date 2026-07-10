@@ -1,0 +1,21 @@
+name: AntiXRAY
+version: '${version}'
+main: pt.henrique.antiXRAY.AntiXRAY
+api-version: '1.21'
+description: Custom anti-xray plugin using ghost ore obfuscation to prevent X-Ray cheats.
+author: henrique
+softdepend: [PlayerSettings]
+
+commands:
+  antixray:
+    description: AntiXRAY admin commands
+    usage: /antixray <reload|debug|flush|info>
+    permission: antixray.admin
+
+permissions:
+  antixray.admin:
+    description: Access to AntiXRAY admin commands
+    default: op
+  antixray.bypass:
+    description: Bypass anti-xray obfuscation (see real blocks)
+    default: false
