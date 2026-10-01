@@ -4,6 +4,9 @@ locale: pt_PT
 general:
   enabled: true
   debug: false
+  # Keep the fake ore host rock identical to vanilla worldgen in both dimensions.
+  # Read the comment above overworld.base-blocks before turning this off.
+  enforce-vanilla-ore-hosts: true
 
 radius:
   mode: "CHUNKS"               # CHUNKS or BLOCKS
@@ -27,10 +30,32 @@ randomization:
 
 overworld:
   enabled: true
+  # Blocks a fake ore may be painted over. This list is decided by vanilla worldgen, not by
+  # taste. Ore features replace #minecraft:stone_ore_replaceables (stone, granite, diorite,
+  # andesite), #minecraft:deepslate_ore_replaceables (deepslate) and, from 26.3,
+  # #minecraft:height_specific_ore_replaceables (tuff), and nothing else.
+  # Both directions of a mismatch hand a cheating client a perfect filter:
+  #   - a rock that cannot host ore (cinnabar, sulfur, planks, sand) makes every fake ore in
+  #     it provably fake, because the generator can never produce that state;
+  #   - a rock that hosts real ore but never a fake one makes every ore in it provably REAL.
+  # 26.2 added SULFUR and CINNABAR. They are bulk terrain from the noise router, no ore feature
+  # targets them, and adding them here would break the plugin. Do not add them.
+  # general.enforce-vanilla-ore-hosts repairs this list on load; turn it off only for custom
+  # worldgen that places ore somewhere else.
   base-blocks:
     - STONE
     - DEEPSLATE
+    - GRANITE
+    - DIORITE
+    - ANDESITE
+    - TUFF
+  # Fallback only, for host blocks outside both vanilla tags (possible when
+  # enforce-vanilla-ore-hosts is false). Otherwise the variant follows the rock being
+  # replaced: deepslate takes DEEPSLATE_*, tuff takes the plain ore at y 0 and above and
+  # DEEPSLATE_* below (26.3), the other four take the plain ore.
   deepslate-y-threshold: 0
+  # Y ranges below match the vanilla placed features, so no depth band contains real ore
+  # without fake ore or the reverse.
   fake-ores:
     DIAMOND_ORE:
       stone-variant: DIAMOND_ORE
@@ -48,7 +73,9 @@ overworld:
       min-vein-size: 3
       max-vein-size: 9
       min-y: -64
-      max-y: 72
+      # ore_iron_upper reaches y=384 in vanilla; stopping at 72 would make every iron ore
+      # above that height provably real.
+      max-y: 320
     GOLD_ORE:
       stone-variant: GOLD_ORE
       deepslate-variant: DEEPSLATE_GOLD_ORE
@@ -72,7 +99,8 @@ overworld:
       min-vein-size: 4
       max-vein-size: 17
       min-y: 0
-      max-y: 192
+      # ore_coal_upper runs from y=136 to the world top.
+      max-y: 320
     COPPER_ORE:
       stone-variant: COPPER_ORE
       deepslate-variant: DEEPSLATE_COPPER_ORE
@@ -88,7 +116,12 @@ overworld:
       min-vein-size: 3
       max-vein-size: 8
       min-y: -64
-      max-y: 16
+      max-y: 15               # ore_redstone tops out at y=15, not 16
+    # Vanilla emerald generates only in mountain biomes (meadow, grove, snowy_slopes,
+    # jagged_peaks, frozen_peaks, stony_peaks, cherry_grove, windswept_hills,
+    # windswept_forest, windswept_gravelly_hills). The plugin does not filter by biome, so a
+    # fake emerald elsewhere is identifiable as fake. It reveals no real ore, so it is left
+    # on; set weight to 0 if your map has few mountains and you would rather not show it.
     EMERALD_ORE:
       stone-variant: EMERALD_ORE
       deepslate-variant: DEEPSLATE_EMERALD_ORE
@@ -115,7 +148,8 @@ overworld:
     enabled: true
     # Probability per chunk (0.10 = 10% chance a chunk gets a fake geode)
     chance-per-chunk: 0.10
-    min-y: -64
+    # Vanilla amethyst_geode is placed uniformly between bottom+6 (y=-58) and y=30.
+    min-y: -58
     max-y: 30
     # Geode size range (outer radius in blocks)
     min-radius: 3
@@ -133,30 +167,42 @@ overworld:
 
 nether:
   enabled: true
+  # Same rule as overworld.base-blocks, with one difference the nether makes: ancient debris
+  # targets #minecraft:base_stone_nether (netherrack, basalt, blackstone) while gold and
+  # quartz are a block match on netherrack alone. With netherrack as the only host, every
+  # ancient debris sitting in basalt or blackstone was provably real — and blackstone blobs
+  # generate at y=5..31, right across the debris band.
+  # The per-ore `hosts` lists below are what general.enforce-vanilla-ore-hosts applies; they are
+  # read from this file only when that setting is false.
   base-blocks:
     - NETHERRACK
+    - BASALT
+    - BLACKSTONE
   fake-ores:
     ANCIENT_DEBRIS:
       variant: ANCIENT_DEBRIS
+      hosts: [NETHERRACK, BASALT, BLACKSTONE]
       weight: 2
       min-vein-size: 1
       max-vein-size: 3
       min-y: 8
-      max-y: 119
+      max-y: 126
     NETHER_GOLD_ORE:
       variant: NETHER_GOLD_ORE
+      hosts: [NETHERRACK]
       weight: 3
       min-vein-size: 2
       max-vein-size: 6
       min-y: 10
-      max-y: 117
+      max-y: 126
     NETHER_QUARTZ_ORE:
       variant: NETHER_QUARTZ_ORE
+      hosts: [NETHERRACK]
       weight: 4
       min-vein-size: 3
       max-vein-size: 8
       min-y: 10
-      max-y: 117
+      max-y: 126
   placement:
     # Nether: fewer veins, more occasional. Ancient debris is rare in vanilla
     # (1-2 veins per chunk between Y=8-22), so keep it sparse.

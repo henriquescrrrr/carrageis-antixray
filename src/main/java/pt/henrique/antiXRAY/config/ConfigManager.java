@@ -22,9 +22,53 @@ public final class ConfigManager {
     public enum SeedMode { WORLD, PER_PLAYER }
     public enum PlacementMode { DENSITY, PERCENT, VEINS }
 
-    public record OreEntry(Material stoneVariant, Material deepslateVariant, int weight,
-                           int minVeinSize, int maxVeinSize, int minY, int maxY) {}
-    public record NetherOreEntry(Material variant, int weight,
+    /**
+     * Which blocks a vanilla ore feature can turn into ore. Taken from the vanilla data
+     * pack, not from taste: every overworld ore feature targets
+     * {@code #minecraft:stone_ore_replaceables} and {@code #minecraft:deepslate_ore_replaceables},
+     * every nether ore except ancient debris targets {@code minecraft:netherrack} by block
+     * match, and ancient debris targets {@code #minecraft:base_stone_nether}.
+     *
+     * <p>Both directions of a mismatch break the plugin:
+     * <ul>
+     *   <li>A fake ore in a block that cannot host ore (cinnabar, sulfur, planks, basalt for
+     *       gold) is a state the generator can never produce, so every such ore is provably
+     *       fake. Do not add the 26.2 sulfur or cinnabar blocks here: they are bulk terrain
+     *       written by the noise router and no ore feature targets them.</li>
+     *   <li>A host left out (granite, diorite, andesite, tuff, or basalt/blackstone for
+     *       ancient debris) is worse: real ore does generate there and fake ore never does,
+     *       so every ore in it is provably real.</li>
+     * </ul>
+     */
+    /** {@code #minecraft:stone_ore_replaceables} — ore here takes the plain variant. */
+    public static final Set<Material> STONE_ORE_HOSTS =
+            Set.of(Material.STONE, Material.GRANITE, Material.DIORITE, Material.ANDESITE);
+    /** {@code #minecraft:deepslate_ore_replaceables} — ore here takes the DEEPSLATE_ variant. */
+    public static final Set<Material> DEEPSLATE_ORE_HOSTS =
+            Set.of(Material.DEEPSLATE);
+    /**
+     * {@code #minecraft:height_specific_ore_replaceables}, new in 26.3 — ore here takes the
+     * plain variant at y 0 and above and the DEEPSLATE_ variant below. Tuff moved here out
+     * of the deepslate tag. Chunks generated before 26.3 still hold deepslate ore in tuff
+     * at any height; the plugin follows what the running version generates.
+     */
+    public static final Set<Material> HEIGHT_SPECIFIC_ORE_HOSTS =
+            Set.of(Material.TUFF);
+    /** Lowest Y at which a height-specific host takes the plain variant (vanilla 26.3). */
+    public static final int HEIGHT_SPECIFIC_PLAIN_MIN_Y = 0;
+    /** Union of both overworld tags. */
+    public static final Set<Material> OVERWORLD_ORE_HOSTS =
+            Set.of(Material.STONE, Material.GRANITE, Material.DIORITE, Material.ANDESITE,
+                   Material.DEEPSLATE, Material.TUFF);
+    /** {@code #minecraft:base_stone_nether} — only ancient debris uses this set. */
+    public static final Set<Material> NETHER_ORE_HOSTS =
+            Set.of(Material.NETHERRACK, Material.BASALT, Material.BLACKSTONE);
+    /** Every nether ore other than ancient debris is a block match on netherrack alone. */
+    public static final Set<Material> NETHERRACK_ONLY = Set.of(Material.NETHERRACK);
+
+    public record OreEntry(Material stoneVariant, Material deepslateVariant, Set<Material> hosts,
+                           int weight, int minVeinSize, int maxVeinSize, int minY, int maxY) {}
+    public record NetherOreEntry(Material variant, Set<Material> hosts, int weight,
                                  int minVeinSize, int maxVeinSize, int minY, int maxY) {}
 
     /** One complete, effectively-immutable snapshot of every setting. */
@@ -47,6 +91,8 @@ public final class ConfigManager {
 
         SeedMode seedMode;
         boolean perPlayerSalt;
+
+        boolean enforceVanillaOreHosts;
 
         boolean overworldEnabled;
         Set<Material> overworldBaseBlocks;
@@ -109,6 +155,7 @@ public final class ConfigManager {
         // general
         n.enabled = cfg.getBoolean("general.enabled", true);
         n.debugDefault = cfg.getBoolean("general.debug", false);
+        n.enforceVanillaOreHosts = cfg.getBoolean("general.enforce-vanilla-ore-hosts", true);
 
         // radius
         n.radiusMode = parseEnum(RadiusMode.class, cfg.getString("radius.mode", "CHUNKS"), RadiusMode.CHUNKS);
@@ -135,9 +182,9 @@ public final class ConfigManager {
         // overworld
         n.overworldEnabled = cfg.getBoolean("overworld.enabled", true);
         Set<Material> owBase = parseMaterialSet(cfg.getStringList("overworld.base-blocks"));
-        n.overworldBaseBlocks = owBase.isEmpty()
-                ? Set.of(Material.STONE, Material.DEEPSLATE)
-                : Collections.unmodifiableSet(owBase);
+        if (owBase.isEmpty()) owBase.addAll(OVERWORLD_ORE_HOSTS);
+        n.overworldBaseBlocks = hostSet("overworld.base-blocks", owBase,
+                OVERWORLD_ORE_HOSTS, n.enforceVanillaOreHosts);
         n.deepslateYThreshold = cfg.getInt("overworld.deepslate-y-threshold", 0);
         List<OreEntry> owOres = new ArrayList<>();
         ConfigurationSection oreSection = cfg.getConfigurationSection("overworld.fake-ores");
@@ -152,9 +199,11 @@ public final class ConfigManager {
                         entry.getInt("min-vein-size", 3), entry.getInt("max-vein-size", 8));
                 int[] yRange = validYRange("overworld.fake-ores." + key,
                         entry.getInt("min-y", -64), entry.getInt("max-y", 320));
-                if (stone != null && deep != null) {
-                    owOres.add(new OreEntry(stone, deep, w, vein[0], vein[1], yRange[0], yRange[1]));
-                }
+                if (stone == null || deep == null) continue;
+                Set<Material> hosts = oreHosts("overworld.fake-ores." + key, entry,
+                        n.overworldBaseBlocks, OVERWORLD_ORE_HOSTS, n.enforceVanillaOreHosts);
+                if (hosts.isEmpty()) continue;
+                owOres.add(new OreEntry(stone, deep, hosts, w, vein[0], vein[1], yRange[0], yRange[1]));
             }
         }
         n.overworldOres = List.copyOf(owOres);
@@ -168,9 +217,9 @@ public final class ConfigManager {
         // nether
         n.netherEnabled = cfg.getBoolean("nether.enabled", true);
         Set<Material> nBase = parseMaterialSet(cfg.getStringList("nether.base-blocks"));
-        n.netherBaseBlocks = nBase.isEmpty()
-                ? Set.of(Material.NETHERRACK)
-                : Collections.unmodifiableSet(nBase);
+        if (nBase.isEmpty()) nBase.addAll(NETHER_ORE_HOSTS);
+        n.netherBaseBlocks = hostSet("nether.base-blocks", nBase,
+                NETHER_ORE_HOSTS, n.enforceVanillaOreHosts);
         List<NetherOreEntry> nOres = new ArrayList<>();
         ConfigurationSection netherOreSection = cfg.getConfigurationSection("nether.fake-ores");
         if (netherOreSection != null) {
@@ -183,9 +232,14 @@ public final class ConfigManager {
                         entry.getInt("min-vein-size", 1), entry.getInt("max-vein-size", 3));
                 int[] yRange = validYRange("nether.fake-ores." + key,
                         entry.getInt("min-y", 0), entry.getInt("max-y", 128));
-                if (variant != null) {
-                    nOres.add(new NetherOreEntry(variant, w, vein[0], vein[1], yRange[0], yRange[1]));
-                }
+                if (variant == null) continue;
+                // Ancient debris is the only nether ore that generates outside netherrack.
+                Set<Material> vanilla = variant == Material.ANCIENT_DEBRIS
+                        ? NETHER_ORE_HOSTS : NETHERRACK_ONLY;
+                Set<Material> hosts = oreHosts("nether.fake-ores." + key, entry,
+                        n.netherBaseBlocks, vanilla, n.enforceVanillaOreHosts);
+                if (hosts.isEmpty()) continue;
+                nOres.add(new NetherOreEntry(variant, hosts, w, vein[0], vein[1], yRange[0], yRange[1]));
             }
         }
         n.netherOres = List.copyOf(nOres);
@@ -280,6 +334,49 @@ public final class ConfigManager {
             return new int[]{max, min};
         }
         return new int[]{min, max};
+    }
+
+    // ---- ore host helpers ----
+
+    /**
+     * Reconcile a configured host list with the set vanilla worldgen actually uses.
+     * With enforcement on (the default) the vanilla set wins and every difference is
+     * logged, because both directions of a mismatch let a client separate fake ore from
+     * real ore with certainty. With enforcement off the configured list is used verbatim,
+     * for worlds whose generator places ore somewhere else.
+     */
+    private Set<Material> hostSet(String key, Set<Material> configured, Set<Material> vanilla, boolean enforce) {
+        if (!enforce) return Collections.unmodifiableSet(EnumSet.copyOf(configured));
+
+        Set<Material> extra = EnumSet.copyOf(configured);
+        extra.removeAll(vanilla);
+        for (Material m : extra) {
+            plugin.getLogger().warning("Config " + key + ": " + m + " cannot host a vanilla ore, so a fake"
+                    + " ore in it is provably fake. Dropped. Set general.enforce-vanilla-ore-hosts:"
+                    + " false to keep it (custom worldgen only).");
+        }
+        Set<Material> missing = EnumSet.copyOf(vanilla);
+        missing.removeAll(configured);
+        for (Material m : missing) {
+            plugin.getLogger().warning("Config " + key + ": " + m + " hosts real ore but was not listed,"
+                    + " so every ore in it would be provably real. Added.");
+        }
+        return Collections.unmodifiableSet(EnumSet.copyOf(vanilla));
+    }
+
+    /** Per-ore host set: the blocks this one ore may replace, always within the base blocks. */
+    private Set<Material> oreHosts(String key, ConfigurationSection entry, Set<Material> baseBlocks,
+                                   Set<Material> vanilla, boolean enforce) {
+        Set<Material> hosts = enforce
+                ? EnumSet.copyOf(vanilla)
+                : parseMaterialSet(entry.getStringList("hosts"));
+        if (hosts.isEmpty()) hosts.addAll(baseBlocks);
+        hosts.retainAll(baseBlocks);
+        if (hosts.isEmpty()) {
+            plugin.getLogger().warning("Config " + key + ": no host block left after intersecting with"
+                    + " base-blocks, this ore is disabled.");
+        }
+        return Collections.unmodifiableSet(hosts);
     }
 
     // ---- parse helpers ----

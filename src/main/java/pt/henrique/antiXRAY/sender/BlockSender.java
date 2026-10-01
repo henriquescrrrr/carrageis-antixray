@@ -11,6 +11,7 @@ import pt.henrique.antiXRAY.config.ConfigManager;
 import pt.henrique.antiXRAY.scanner.ChunkScanner.BlockPos;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
@@ -22,14 +23,33 @@ public final class BlockSender {
 
     public record BlockChange(UUID playerId, UUID worldId, int x, int y, int z, Material material) {}
 
+    /**
+     * Invoked on the main thread when a queued spoof fails send-time validation
+     * (the real block is no longer a base block). The send was dropped, so the
+     * handler only has to retire the stale cache entry.
+     */
+    @FunctionalInterface
+    public interface StaleSpoofHandler {
+        void onStaleSpoof(UUID playerId, UUID worldId, BlockPos pos);
+    }
+
     private final ConcurrentLinkedQueue<BlockChange> queue = new ConcurrentLinkedQueue<>();
     private final ConfigManager config;
     private final AntiXRAY plugin;
+    private StaleSpoofHandler staleSpoofHandler;
     private BukkitTask task;
 
     public BlockSender(AntiXRAY plugin, ConfigManager config) {
         this.plugin = plugin;
         this.config = config;
+    }
+
+    /**
+     * Install the callback that retires spoof entries dropped by send-time
+     * validation. Must be set before {@link #start()}.
+     */
+    public void setStaleSpoofHandler(StaleSpoofHandler handler) {
+        this.staleSpoofHandler = handler;
     }
 
     /**
@@ -103,10 +123,28 @@ public final class BlockSender {
             Location loc = new Location(world, change.x(), change.y(), change.z());
 
             if (change.material() == null) {
-                // Revert: send real block data
+                // Revert: send real block data (never filtered — reverts are
+                // inherently correct, they show whatever the server has).
                 player.sendBlockChange(loc, loc.getBlock().getBlockData());
             } else {
-                // Spoof: send fake block data
+                // Spoof: validate against the live world before sending. Cached
+                // maps are computed from snapshots and shared between players, so
+                // the real block may have changed since (mined to air, replaced,
+                // exploded). Sending the fake anyway paints an unbreakable "ghost
+                // ore" over the real block: the server sees air there, so no
+                // BlockBreakEvent can ever fire to revert it. O(1) on a loaded
+                // chunk — the isChunkLoaded guard above already ruled out a
+                // synchronous chunk load.
+                boolean isNether = world.getEnvironment() == World.Environment.NETHER;
+                Set<Material> baseBlocks = isNether
+                        ? config.getNetherBaseBlocks() : config.getOverworldBaseBlocks();
+                if (!baseBlocks.contains(loc.getBlock().getType())) {
+                    if (staleSpoofHandler != null) {
+                        staleSpoofHandler.onStaleSpoof(change.playerId(), change.worldId(),
+                                new BlockPos(change.x(), change.y(), change.z()));
+                    }
+                    continue;
+                }
                 player.sendBlockChange(loc, change.material().createBlockData());
             }
             sent++;

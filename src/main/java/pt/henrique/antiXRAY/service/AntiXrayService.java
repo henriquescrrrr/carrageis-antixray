@@ -57,6 +57,7 @@ public final class AntiXrayService {
         this.config = config;
         this.scanner = new ChunkScanner(config);
         this.sender = new BlockSender(plugin, config);
+        this.sender.setStaleSpoofHandler(this::discardStaleSpoof);
         this.oreSelector = new OreSelector(config);
     }
 
@@ -308,9 +309,9 @@ public final class AntiXrayService {
                 : config.getOverworldPlacementMode();
 
         Map<BlockPos, Material> result;
+        Set<Material> baseBlocks = isNether ? config.getNetherBaseBlocks() : config.getOverworldBaseBlocks();
         if (mode == ConfigManager.PlacementMode.VEINS) {
-            Set<Material> baseBlocks = isNether ? config.getNetherBaseBlocks() : config.getOverworldBaseBlocks();
-            result = computeVeinSpoofedBlocks(eligible, chunkSeed, isNether, snapshot, baseBlocks, minY, maxY, selector);
+            result = computeVeinSpoofedBlocks(eligible, chunkSeed, isNether, snapshot, minY, maxY, selector);
 
             // Generate fake amethyst geodes in overworld
             if (!isNether && config.isGeodesEnabled()) {
@@ -321,7 +322,7 @@ public final class AntiXrayService {
                 }
             }
         } else {
-            result = computeScatterSpoofedBlocks(eligible, chunkSeed, isNether, selector);
+            result = computeScatterSpoofedBlocks(eligible, chunkSeed, isNether, snapshot, selector);
         }
 
         return result.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(result);
@@ -332,7 +333,8 @@ public final class AntiXrayService {
      * Picks random individual blocks from the eligible list.
      */
     private Map<BlockPos, Material> computeScatterSpoofedBlocks(List<BlockPos> eligible, long chunkSeed,
-                                                                 boolean isNether, OreSelector selector) {
+                                                                 boolean isNether, ChunkSnapshot snapshot,
+                                                                 OreSelector selector) {
         int count;
         if (isNether) {
             if (config.getNetherPlacementMode() == ConfigManager.PlacementMode.DENSITY) {
@@ -359,12 +361,12 @@ public final class AntiXrayService {
 
         for (int i = 0; i < count; i++) {
             BlockPos pos = eligible.get(i);
-            Material fakeOre;
-            if (isNether) {
-                fakeOre = selector.selectNether(chunkSeed, pos.x(), pos.y(), pos.z());
-            } else {
-                fakeOre = selector.selectOverworld(chunkSeed, pos.x(), pos.y(), pos.z(), deepslateY);
-            }
+            Material host = snapshot.getBlockType(pos.x() & 15, pos.y(), pos.z() & 15);
+            Material fakeOre = isNether
+                    ? selector.selectNether(chunkSeed, pos.x(), pos.y(), pos.z(), host)
+                    : selector.selectOverworld(chunkSeed, pos.x(), pos.y(), pos.z(), host, deepslateY);
+            // No ore of this type generates at this Y inside this host block: leave it real.
+            if (fakeOre == null) continue;
             result.put(pos, fakeOre);
         }
         return result;
@@ -378,9 +380,14 @@ public final class AntiXrayService {
      *
      * KEY ANTI-XRAY PRINCIPLE: Only the HIDDEN portions of each vein are sent as fake ores.
      * A block is "hidden" if ALL 6 faces are against opaque blocks (no air, water, lava, etc.).
+     *
+     * SECOND PRINCIPLE: a vein only grows through, and only replaces, blocks the same ore
+     * could replace in vanilla. Host rock is visible to a cheating client, so a fake ore in
+     * rock that cannot host it, or a rock that hosts real ore but never a fake one, sorts the
+     * two apart with certainty.
      */
     private Map<BlockPos, Material> computeVeinSpoofedBlocks(List<BlockPos> eligible, long chunkSeed, boolean isNether,
-                                                              ChunkSnapshot snapshot, Set<Material> baseBlocks,
+                                                              ChunkSnapshot snapshot,
                                                               int minY, int maxY, OreSelector selector) {
         // Always a mutable map: the caller merges geode blocks into it.
         Map<BlockPos, Material> result = new HashMap<>();
@@ -394,7 +401,7 @@ public final class AntiXrayService {
         int chunkWorldZ = snapshot.getZ() << 4;
 
         // Build a set of eligible (hidden) world positions for O(1) filtering.
-        // Veins grow through any base block for realistic shapes, but only hidden
+        // Veins grow through any host block for realistic shapes, but only hidden
         // blocks in this set are actually sent as fake ores to the client.
         Set<BlockPos> eligibleWorldSet = new HashSet<>(eligible);
 
@@ -420,28 +427,32 @@ public final class AntiXrayService {
             }
             if (seedWorld == null) break;
 
-            // Select which ore type this vein will be, filtered by seed Y level
-            Material oreMaterial;
+            // Select which ore type this vein will be. Both the seed's Y and the rock it
+            // sits in restrict the choice, exactly as the feature's height range and target
+            // predicate do in vanilla.
+            Material seedHost = snapshot.getBlockType(seedLocal.x(), seedLocal.y(), seedLocal.z());
+            ConfigManager.OreEntry owEntry = null;
+            ConfigManager.NetherOreEntry netherEntry = null;
+            Set<Material> hosts;
             int minVein, maxVein;
             if (isNether) {
-                ConfigManager.NetherOreEntry entry = selector.selectNetherEntryForY(rng, seedWorld.y());
-                if (entry == null) continue; // no valid ore at this Y level
-                oreMaterial = entry.variant();
-                minVein = entry.minVeinSize();
-                maxVein = entry.maxVeinSize();
+                netherEntry = selector.selectNetherEntry(rng, seedWorld.y(), seedHost);
+                if (netherEntry == null) continue; // no ore generates here in vanilla
+                hosts = netherEntry.hosts();
+                minVein = netherEntry.minVeinSize();
+                maxVein = netherEntry.maxVeinSize();
             } else {
-                ConfigManager.OreEntry entry = selector.selectOverworldEntryForY(rng, seedWorld.y());
-                if (entry == null) continue; // no valid ore at this Y level
-                // Pick stone vs deepslate variant based on Y level
-                oreMaterial = (seedWorld.y() < deepslateY) ? entry.deepslateVariant() : entry.stoneVariant();
-                minVein = entry.minVeinSize();
-                maxVein = entry.maxVeinSize();
+                owEntry = selector.selectOverworldEntry(rng, seedWorld.y(), seedHost);
+                if (owEntry == null) continue; // no ore generates here in vanilla
+                hosts = owEntry.hosts();
+                minVein = owEntry.minVeinSize();
+                maxVein = owEntry.maxVeinSize();
             }
 
             int targetSize = minVein + rng.nextInt(Math.max(1, maxVein - minVein + 1));
 
-            // Grow the vein from the seed using snapshot-based expansion (any base block is valid)
-            List<BlockPos> veinLocal = growVein(seedLocal, targetSize, snapshot, baseBlocks, usedLocal, rng, minY, maxY);
+            // Grow the vein through the blocks this ore may replace, nothing else.
+            List<BlockPos> veinLocal = growVein(seedLocal, targetSize, snapshot, hosts, usedLocal, rng, minY, maxY);
 
             for (BlockPos localPos : veinLocal) {
                 // Convert local chunk coords back to world coords
@@ -451,14 +462,13 @@ public final class AntiXrayService {
                 // If a player could see this block without X-Ray, we do NOT place a fake ore here.
                 if (!eligibleWorldSet.contains(worldPos)) continue;
 
-                // For overworld, adjust variant based on each block's actual Y
-                Material mat = oreMaterial;
-                if (!isNether) {
-                    ConfigManager.OreEntry recheck = findOreEntryByMaterial(oreMaterial, false);
-                    if (recheck != null) {
-                        mat = (worldPos.y() < deepslateY) ? recheck.deepslateVariant() : recheck.stoneVariant();
-                    }
-                }
+                // The ore state follows the rock being replaced, block by block: a vein
+                // crossing from deepslate into tuff keeps the deepslate variant, one
+                // crossing from stone into granite keeps the plain variant.
+                Material host = snapshot.getBlockType(localPos.x(), localPos.y(), localPos.z());
+                Material mat = isNether
+                        ? netherEntry.variant()
+                        : OreSelector.variantFor(owEntry, host, worldPos.y(), deepslateY);
                 result.put(worldPos, mat);
             }
         }
@@ -467,15 +477,16 @@ public final class AntiXrayService {
     }
 
     /**
-     * Grow a vein from a seed position by expanding to adjacent base blocks in the chunk.
+     * Grow a vein from a seed position by expanding to adjacent host blocks in the chunk.
      * Uses a random BFS approach similar to vanilla ore generation.
-     * Growth expands into any base block (stone/deepslate/netherrack) for realistic vein shapes.
+     * Growth expands into any block this ore may replace, so vein shapes are realistic and
+     * a vein can span a granite or tuff boundary the way a real one does.
      * The caller is responsible for filtering out exposed blocks before spoofing.
      *
      * All coordinates are LOCAL chunk coords (x: 0-15, z: 0-15, y: world Y).
      */
     private List<BlockPos> growVein(BlockPos seed, int targetSize,
-                                     ChunkSnapshot snapshot, Set<Material> baseBlocks,
+                                     ChunkSnapshot snapshot, Set<Material> hosts,
                                      Set<BlockPos> used, Random rng,
                                      int minY, int maxY) {
         List<BlockPos> vein = new ArrayList<>();
@@ -487,14 +498,14 @@ public final class AntiXrayService {
         visited.add(seed);
 
         // Seed neighbors into frontier
-        addNeighborsToFrontier(seed, visited, used, frontier, snapshot, baseBlocks, minY, maxY);
+        addNeighborsToFrontier(seed, visited, used, frontier, snapshot, hosts, minY, maxY);
 
         while (vein.size() < targetSize && !frontier.isEmpty()) {
             int idx = rng.nextInt(frontier.size());
             BlockPos next = frontier.remove(idx);
             vein.add(next);
             used.add(next);
-            addNeighborsToFrontier(next, visited, used, frontier, snapshot, baseBlocks, minY, maxY);
+            addNeighborsToFrontier(next, visited, used, frontier, snapshot, hosts, minY, maxY);
         }
 
         return vein;
@@ -503,11 +514,11 @@ public final class AntiXrayService {
     /**
      * Add valid neighbors of a position to the frontier list.
      * A neighbor is valid if it's within chunk bounds, not already visited/used,
-     * and its block type in the snapshot is one of the base blocks.
+     * and its block type in the snapshot is a host this ore may replace.
      */
     private void addNeighborsToFrontier(BlockPos pos, Set<BlockPos> visited, Set<BlockPos> used,
                                          List<BlockPos> frontier,
-                                         ChunkSnapshot snapshot, Set<Material> baseBlocks,
+                                         ChunkSnapshot snapshot, Set<Material> hosts,
                                          int minY, int maxY) {
         int[][] offsets = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
         for (int[] off : offsets) {
@@ -522,24 +533,11 @@ public final class AntiXrayService {
             if (visited.contains(neighbor) || used.contains(neighbor)) continue;
             visited.add(neighbor);
 
-            // ANY base block is a valid growth target — not just hidden ones
-            if (baseBlocks.contains(snapshot.getBlockType(nx, ny, nz))) {
+            // Any host block is a valid growth target — not just hidden ones
+            if (hosts.contains(snapshot.getBlockType(nx, ny, nz))) {
                 frontier.add(neighbor);
             }
         }
-    }
-
-    /**
-     * Find the OreEntry that contains the given material (stone or deepslate variant).
-     */
-    private ConfigManager.OreEntry findOreEntryByMaterial(Material mat, boolean isNether) {
-        if (isNether) return null;
-        for (ConfigManager.OreEntry entry : config.getOverworldOres()) {
-            if (entry.stoneVariant() == mat || entry.deepslateVariant() == mat) {
-                return entry;
-            }
-        }
-        return null;
     }
 
     /**
@@ -668,13 +666,74 @@ public final class AntiXrayService {
 
     /**
      * Handle exposure at a position for ALL nearby players.
+     *
+     * Also retires the exposed position and its 6 neighbours from the shared
+     * WORLD-mode cache: per-player reverted marks die with the client chunk view,
+     * but the shared map outlives them (it is only evicted on server chunk
+     * unload). Without this, any later re-send — relog, re-entering render
+     * distance — would paint the fake back over the real block, for players not
+     * even online right now, as an unbreakable ghost ore.
      */
     public void handleBlockExposeForAll(int worldX, int worldY, int worldZ, World world) {
         if (!config.isEnabled()) return;
+        UUID worldId = world.getUID();
+        removeSharedSpoof(worldId, new BlockPos(worldX, worldY, worldZ));
+        int[][] offsets = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        for (int[] off : offsets) {
+            removeSharedSpoof(worldId, new BlockPos(worldX + off[0], worldY + off[1], worldZ + off[2]));
+        }
         for (Player player : world.getPlayers()) {
             if (player.hasPermission(config.getBypassPermission())) continue;
             handleBlockExpose(player, world, worldX, worldY, worldZ);
         }
+    }
+
+    /**
+     * Whether the given position is currently spoofed — and not yet reverted —
+     * for this player. Cheap map lookups only, safe for hot event paths.
+     */
+    public boolean isSpoofedFor(Player player, World world, int worldX, int worldY, int worldZ) {
+        PlayerSpoofCache cache = playerCaches.get(player.getUniqueId());
+        if (cache == null) return false;
+        ChunkView view = cache.getChunk(world.getUID(), worldX >> 4, worldZ >> 4);
+        return view != null && view.isSpoofed(new BlockPos(worldX, worldY, worldZ));
+    }
+
+    /**
+     * Send-time validation failed for a queued spoof: the real block at the
+     * position is no longer a base block (mined, replaced or exploded since the
+     * snapshot), so the cached entry is stale. Nothing was sent, so no revert is
+     * needed — mark the position reverted for the player so remainingSpoofed()
+     * stops offering it, and drop it from the shared cache so it never comes
+     * back for anyone. Main thread only (called from the sender drain).
+     */
+    private void discardStaleSpoof(UUID playerId, UUID worldId, BlockPos pos) {
+        PlayerSpoofCache cache = playerCaches.get(playerId);
+        if (cache != null) cache.markReverted(worldId, pos);
+        removeSharedSpoof(worldId, pos);
+    }
+
+    /**
+     * Permanently drop one position from the shared WORLD-mode cache. The cached
+     * maps are immutable and shared by every player's ChunkView, so the entry is
+     * replaced atomically with a rebuilt smaller copy — computeIfPresent on the
+     * concurrent map is safe against the putIfAbsent of the async-compute path.
+     * Existing views keep the old instance (their per-player reverted set already
+     * hides the position); views created afterwards start from the pruned map.
+     * When the last position goes, the chunk entry is removed entirely and the
+     * next player triggers a fresh recompute against the real world.
+     */
+    private void removeSharedSpoof(UUID worldId, BlockPos pos) {
+        ConcurrentHashMap<Long, Map<BlockPos, Material>> worldShared = sharedChunkCache.get(worldId);
+        if (worldShared == null) return;
+        worldShared.computeIfPresent(PlayerSpoofCache.chunkKey(pos.x() >> 4, pos.z() >> 4),
+                (key, spoofed) -> {
+                    if (!spoofed.containsKey(pos)) return spoofed; // untouched — keep the shared instance
+                    if (spoofed.size() == 1) return null;          // last fake gone — drop the chunk entry
+                    Map<BlockPos, Material> pruned = new HashMap<>(spoofed);
+                    pruned.remove(pos);
+                    return Collections.unmodifiableMap(pruned);
+                });
     }
 
     /**

@@ -36,6 +36,7 @@ public final class AntiXRAY extends JavaPlugin {
         pm.registerEvents(new PlayerMoveListener(this, service), this);
         pm.registerEvents(new ChunkLoadListener(service), this);
         pm.registerEvents(new BlockBreakListener(service), this);
+        pm.registerEvents(new BlockDamageListener(service), this);
         pm.registerEvents(new BlockPlaceListener(service, configManager), this);
         pm.registerEvents(new ExplosionListener(service, configManager), this);
         pm.registerEvents(new BlockUpdateListener(service, configManager), this);

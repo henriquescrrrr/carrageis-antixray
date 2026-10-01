@@ -29,6 +29,11 @@ public final class PlayerSpoofCache {
             this.spoofed = spoofed;
         }
 
+        /** Whether this position is spoofed and not yet reverted for this player. */
+        public boolean isSpoofed(BlockPos pos) {
+            return spoofed.containsKey(pos) && !reverted.contains(pos);
+        }
+
         /** Spoofed positions not yet reverted for this player. Do not mutate. */
         public Map<BlockPos, Material> remainingSpoofed() {
             if (reverted.isEmpty()) return spoofed;

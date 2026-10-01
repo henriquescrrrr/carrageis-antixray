@@ -19,19 +19,21 @@ The core principle: **fake ores only exist where a player CANNOT see them withou
 
 ### Technical Flow
 
-1. **Chunk Scanning:** When a player enters a chunk or a chunk loads nearby, the plugin scans the chunk using a `ChunkSnapshot` (thread-safe, read-only) to find "eligible" blocks — stone, deepslate, or netherrack that are **completely hidden** (all 6 faces touching opaque blocks — not touching air, water, lava, or any transparent block on any face).
+1. **Chunk Scanning:** When a player enters a chunk or a chunk loads nearby, the plugin scans the chunk using a `ChunkSnapshot` (thread-safe, read-only) to find "eligible" blocks — rock that can host a vanilla ore (stone, granite, diorite, andesite, deepslate, tuff; netherrack, basalt, blackstone) and is **completely hidden** (all 6 faces touching opaque blocks — not touching air, water, lava, or any transparent block on any face).
 
 2. **Deterministic Fake Ore Selection:** Using a seed derived from `worldSeed XOR chunkCoordinates` (optionally XOR playerUUID), the plugin deterministically selects which eligible blocks become fake ores and what type. This means the same chunk always produces the same fake ores — no re-randomization every tick.
 
 3. **Y-Level Aware Vein Generation:** Each ore type has a configured Y range matching vanilla Minecraft distribution. Fake diamond veins only appear below Y 16, coal only above Y 0, gold below Y 32, etc. A knowledgeable X-Ray user can't filter out fakes by checking Y levels — the distribution matches real ore generation.
 
-4. **Vein Growth:** Fake ore veins grow through any adjacent base block for realistic shapes (just like vanilla ore generation), but **only the hidden portions** are actually sent to the client. Blocks near caves/air are silently excluded. X-Ray users see realistic vein clusters; legit players see nothing.
+4. **Vein Growth:** Fake ore veins grow through any adjacent host block for realistic shapes (just like vanilla ore generation), but **only the hidden portions** are actually sent to the client. Blocks near caves/air are silently excluded. X-Ray users see realistic vein clusters; legit players see nothing.
 
-5. **Fake Amethyst Geodes:** With configurable probability, the plugin generates fake geode structures underground — a smooth basalt shell around calcite around amethyst blocks, matching vanilla geode structure. X-Ray users see multiple "geode" signatures and can't tell which are real.
+5. **Host-Rock Matching:** A vein is only ever painted into rock the same ore can replace in vanilla, and the ore state follows the rock: deepslate and tuff get the `DEEPSLATE_` variant, stone, granite, diorite and andesite get the plain one. See [Host rock](#host-rock) — this is what stops a client sorting real ore from fake by looking at what surrounds it.
 
-6. **Client-Side Sending:** Fake ore data is sent to the client via `Player#sendBlockChange()`. The real world is **never** modified. A throttled queue system limits block changes per tick.
+6. **Fake Amethyst Geodes:** With configurable probability, the plugin generates fake geode structures underground — a smooth basalt shell around calcite around amethyst blocks, matching vanilla geode structure. X-Ray users see multiple "geode" signatures and can't tell which are real.
 
-5. **Instant Revert (The Troll):** When a block is broken, placed, or exploded, all adjacent spoofed blocks are immediately reverted to their real data for all nearby players. The fake ore disappears the moment the X-Ray user gets close enough to expose it. This makes X-Ray completely useless — every "ore" they find behind walls turns into stone when they try to mine it.
+7. **Client-Side Sending:** Fake ore data is sent to the client via `Player#sendBlockChange()`. The real world is **never** modified. A throttled queue system limits block changes per tick.
+
+8. **Instant Revert (The Troll):** When a block is broken, placed, or exploded, all adjacent spoofed blocks are immediately reverted to their real data for all nearby players. The fake ore disappears the moment the X-Ray user gets close enough to expose it. This makes X-Ray completely useless — every "ore" they find behind walls turns into stone when they try to mine it.
 
 ## Features
 
@@ -42,7 +44,8 @@ The core principle: **fake ores only exist where a player CANNOT see them withou
 - **Rate limiting** — configurable max chunks/tick and max block changes/tick
 - **Async computation** — heavy scanning runs off the main thread
 - **Full configurability** — ore types, weights, Y ranges, placement modes, radius, visibility rules
-- **Overworld + Nether support** — with deepslate Y-threshold for variant selection
+- **Overworld + Nether support** — with per-ore host rock and variant selection
+- **Host-rock matching** — fakes only go into rock that can host that ore in vanilla, and never into rock that cannot, so the host block gives nothing away
 - **Multiple trigger events** — move, teleport, chunk load, client chunk receive, break, place, explosions, pistons, liquid flow, falling blocks, fade/decay/burn
 - **Delivery guarantee** — fake ores are (re-)sent when the client actually receives the chunk (Paper packet events), so fast travel and elytra flight can't outrun the spoofs
 - **Shared chunk cache** — in `seed-mode: WORLD` each chunk is computed once and shared by every player (large CPU/heap win on busy servers)
@@ -64,6 +67,15 @@ The core principle: **fake ores only exist where a player CANNOT see them withou
 - Distant fakes are deliberately NOT reverted while the chunk stays visible: reverting
   at a distance would be an oracle (fakes vanish when you walk away, real ores stay).
   Fakes die when the client unloads the chunk and reappear deterministically on return.
+- Because fakes are only placed on hidden blocks, an ore with a face against air is
+  always real. This is inherent: showing fakes on exposed faces would show them to
+  players who are not cheating. It costs the cheater a mine either way.
+- Placement is not biome-aware. Vanilla emerald is mountain-only and badlands gold above
+  Y 32 is badlands-only, so a fake emerald outside a mountain biome can be recognised as
+  fake. It reveals no real ore; set `weight: 0` on `EMERALD_ORE` if you would rather not
+  show it at all.
+- Fake ore depth is uniform inside each ore's Y range, while vanilla is triangle or
+  trapezoid weighted. This is only visible in aggregate statistics, never on one ore.
 
 ## Commands
 
@@ -125,10 +137,13 @@ visibility:
 
 ### Ore Configuration
 ```yaml
+general:
+  enforce-vanilla-ore-hosts: true
+
 overworld:
   enabled: true
-  base-blocks: [STONE, DEEPSLATE]
-  deepslate-y-threshold: 0       # Below this Y, use deepslate variants
+  base-blocks: [STONE, DEEPSLATE, GRANITE, DIORITE, ANDESITE, TUFF]
+  deepslate-y-threshold: 0       # fallback only, see Host rock below
   fake-ores:
     DIAMOND_ORE:
       stone-variant: DIAMOND_ORE
@@ -146,34 +161,62 @@ overworld:
     veins-per-chunk: 60           # Number of fake veins per chunk (if mode=VEINS)
 ```
 
-### Y-Level Ore Distribution (Defaults match vanilla 1.21)
+### Host rock
 
-Each fake ore type only generates within its configured Y range, matching real Minecraft ore distribution. A knowledgeable X-Ray user cannot filter out fakes by checking depth.
+Vanilla decides where an ore may sit, and a client can see that rock. Ore features replace
+`#minecraft:stone_ore_replaceables` (stone, granite, diorite, andesite) and
+`#minecraft:deepslate_ore_replaceables` (deepslate, tuff); in the nether, gold and quartz are a
+block match on netherrack alone while ancient debris uses `#minecraft:base_stone_nether`
+(netherrack, basalt, blackstone). Every fake ore this plugin sends obeys the same rule, and the
+ore state follows the rock rather than the Y level, so deepslate and tuff always carry the
+`DEEPSLATE_` variant and the other four never do.
+
+Getting this wrong is fatal in both directions:
+
+- Painting a fake ore into rock that **cannot** host it (cinnabar, sulfur, planks, sand; basalt
+  for gold) produces a state the generator can never make, so every such ore is provably fake.
+  **26.2 added `SULFUR` and `CINNABAR` — do not add them to `base-blocks`.** They are bulk
+  terrain written by the noise router; no ore feature targets them. Real ore still generates in
+  sulfur caves wherever the router fell through to stone, and the stone/deepslate handling
+  already covers that.
+- Leaving out rock that **does** host ore (granite, diorite, andesite, tuff; basalt and
+  blackstone for ancient debris) is worse: real ore generates there and fake ore never would,
+  so every ore in it is provably real.
+
+`general.enforce-vanilla-ore-hosts: true` (default) repairs the lists on load and logs what it changed.
+Set it to `false` only for a world whose generator places ore somewhere else; then `base-blocks`
+and the per-ore `hosts:` lists are used exactly as written.
+
+### Y-Level Ore Distribution (matches the vanilla placed features)
+
+Each fake ore type only generates within its configured Y range, matching real Minecraft ore
+distribution. A knowledgeable X-Ray user cannot filter out fakes by checking depth — the ranges
+below are the full vanilla ranges, including the `_upper` features that reach the world top.
 
 | Ore | Min Y | Max Y | Notes |
 |---|---|---|---|
-| Coal | 0 | 192 | Common above ground, peaks at Y 96 |
+| Coal | 0 | 320 | `ore_coal_lower` 0-192 plus `ore_coal_upper` 136-top |
 | Copper | -16 | 112 | Peaks at Y 48 |
-| Iron | -64 | 72 | Main vein peaks at Y 16 |
-| Gold | -64 | 32 | Peaks at Y -16 |
+| Iron | -64 | 320 | `ore_iron_small`/`_middle` low, `ore_iron_upper` 80-384 |
+| Gold | -64 | 32 | Peaks at Y -16 (badlands `ore_gold_extra` not faked) |
 | Lapis | -64 | 64 | Peaks at Y 0 |
-| Redstone | -64 | 16 | Concentrated deep, peaks at Y -59 |
+| Redstone | -64 | 15 | `ore_redstone` tops out at 15 |
 | Diamond | -64 | 16 | Concentrated deep, peaks at Y -59 |
-| Emerald | -16 | 320 | Rare, small veins |
-| Ancient Debris (Nether) | 8 | 119 | Peaks at Y 15, very rare |
-| Nether Gold | 10 | 117 | Throughout the nether |
-| Nether Quartz | 10 | 117 | Throughout the nether |
+| Emerald | -16 | 320 | Rare, small veins; vanilla is mountain biomes only |
+| Ancient Debris (Nether) | 8 | 126 | Peaks at Y 15, very rare |
+| Nether Gold | 10 | 126 | Throughout the nether |
+| Nether Quartz | 10 | 126 | Throughout the nether |
 
 ### Fake Amethyst Geodes
 
-The plugin can generate fake amethyst geode structures underground. In vanilla Minecraft, geodes generate between Y -64 and Y 30 with three layers: smooth basalt (outer), calcite (middle), and amethyst blocks (inner, with some budding amethyst).
+The plugin can generate fake amethyst geode structures underground. In vanilla Minecraft, geodes generate between Y -58 and Y 30 with three layers: smooth basalt (outer), calcite (middle), and amethyst blocks (inner, with some budding amethyst).
 
 ```yaml
 overworld:
   fake-geodes:
     enabled: true
     chance-per-chunk: 0.10    # 10% of chunks get a fake geode
-    min-y: -64
+    min-y: -58                # vanilla amethyst_geode starts at bottom+6
     max-y: 30
     min-radius: 3
     max-radius: 5
@@ -189,7 +232,7 @@ overworld:
 With X-Ray, real geodes show a distinctive layered sphere signature. Fake geodes replicate this exact structure — basalt shell, calcite layer, amethyst core — making it impossible for X-Ray users to tell which geodes are real. Like fake ores, geode blocks are only placed where hidden (not exposed to air/caves), so legit players never encounter them.
 
 ### Placement Modes
-- **VEINS** (Recommended): Generates realistic ore veins — connected clusters of blocks that look like vanilla ore generation. Veins grow through **any adjacent base block** (stone/deepslate/netherrack) for realistic shapes, but **only the hidden portions** (blocks completely surrounded by opaque blocks, not exposed to air/caves) are actually sent as fake ores. **Legit players will never see or mine fake ores** — they only exist behind solid walls where only X-Ray can see them. When an X-Ray user mines toward a fake vein, the adjacent spoofed blocks are instantly reverted to real stone, so the "ore" vanishes as they approach — trolling the cheater. With 60 veins/chunk and vanilla-like sizes, X-Ray users cannot tell fake from real.
+- **VEINS** (Recommended): Generates realistic ore veins — connected clusters of blocks that look like vanilla ore generation. Veins grow through **any adjacent host block** (the rock that ore can replace in vanilla) for realistic shapes, but **only the hidden portions** (blocks completely surrounded by opaque blocks, not exposed to air/caves) are actually sent as fake ores. **Legit players will never see or mine fake ores** — they only exist behind solid walls where only X-Ray can see them. When an X-Ray user mines toward a fake vein, the adjacent spoofed blocks are instantly reverted to real stone, so the "ore" vanishes as they approach — trolling the cheater. With 60 veins/chunk and vanilla-like sizes, X-Ray users cannot tell fake from real.
 - **DENSITY**: Places a fixed number of scattered fake ore blocks per chunk. Easy to tune but looks unrealistic.
 - **PERCENT**: Places fake ores as a percentage of eligible hidden blocks. High coverage but scattered, not vein-shaped.
 
@@ -197,16 +240,16 @@ With X-Ray, real geodes show a distinctive layered sphere signature. Fake geodes
 | Ore | Min Vein | Max Vein | Y Range | Notes |
 |---|---|---|---|---|
 | Diamond | 2 | 8 | -64 to 16 | Vanilla: 1-8 blocks, deep only |
-| Iron | 3 | 9 | -64 to 72 | Vanilla: up to 9 |
+| Iron | 3 | 9 | -64 to 320 | Vanilla: up to 9 |
 | Gold | 2 | 9 | -64 to 32 | Vanilla: up to 9, deep |
 | Lapis | 2 | 7 | -64 to 64 | Vanilla: up to 7 |
-| Coal | 4 | 17 | 0 to 192 | Vanilla: large veins, above surface |
+| Coal | 4 | 17 | 0 to 320 | Vanilla: large veins, above surface |
 | Copper | 4 | 10 | -16 to 112 | Vanilla: up to 10 |
-| Redstone | 3 | 8 | -64 to 16 | Vanilla: up to 8, deep |
+| Redstone | 3 | 8 | -64 to 15 | Vanilla: up to 8, deep |
 | Emerald | 1 | 2 | -16 to 320 | Vanilla: 1 block (rare) |
-| Ancient Debris (Nether) | 1 | 3 | 8 to 119 | Vanilla: 1-3 blocks |
-| Nether Gold | 2 | 6 | 10 to 117 | Vanilla: small veins |
-| Nether Quartz | 3 | 8 | 10 to 117 | Vanilla: medium veins |
+| Ancient Debris (Nether) | 1 | 3 | 8 to 126 | Vanilla: 1-3 blocks, also in basalt/blackstone |
+| Nether Gold | 2 | 6 | 10 to 126 | Vanilla: small veins, netherrack only |
+| Nether Quartz | 3 | 8 | 10 to 126 | Vanilla: medium veins, netherrack only |
 
 ### Nether Tuning
 The nether uses **8 veins per chunk** by default — placing ancient debris and nether ores occasionally, matching vanilla's sparse distribution. X-Ray users will see occasional fake ancient debris veins scattered around, making it impossible to trust any find.

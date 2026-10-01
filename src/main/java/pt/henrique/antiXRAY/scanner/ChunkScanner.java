@@ -11,7 +11,9 @@ import java.util.Set;
 /**
  * Scans a chunk to find blocks eligible for fake ore replacement.
  * A block is eligible if:
- * - It is one of the configured base blocks (stone/deepslate/netherrack)
+ * - It is one of the configured base blocks: the rock a vanilla ore feature can replace,
+ *   stone/granite/diorite/andesite/deepslate/tuff in the overworld and
+ *   netherrack/basalt/blackstone in the nether
  * - It is NOT exposed (no adjacent face touches air/water/lava as configured)
  *
  * This means fake ores ONLY exist where a player cannot see them without X-Ray.
