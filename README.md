@@ -27,7 +27,7 @@ The core principle: **fake ores only exist where a player CANNOT see them withou
 
 4. **Vein Growth:** Fake ore veins grow through any adjacent host block for realistic shapes (just like vanilla ore generation), but **only the hidden portions** are actually sent to the client. Blocks near caves/air are silently excluded. X-Ray users see realistic vein clusters; legit players see nothing.
 
-5. **Host-Rock Matching:** A vein is only ever painted into rock the same ore can replace in vanilla, and the ore state follows the rock: deepslate and tuff get the `DEEPSLATE_` variant, stone, granite, diorite and andesite get the plain one. See [Host rock](#host-rock) — this is what stops a client sorting real ore from fake by looking at what surrounds it.
+5. **Host-Rock Matching:** A vein is only ever painted into rock the same ore can replace in vanilla, and the ore state follows the rock: deepslate gets the `DEEPSLATE_` variant, stone, granite, diorite and andesite get the plain one, and tuff follows the height (plain from y 4 up). In the ice caves of 26.4 the vein comes with the pocket of stone or deepslate that vanilla puts around it. See [Host rock](#host-rock) — this is what stops a client sorting real ore from fake by looking at what surrounds it.
 
 6. **Fake Amethyst Geodes:** With configurable probability, the plugin generates fake geode structures underground — a smooth basalt shell around calcite around amethyst blocks, matching vanilla geode structure. X-Ray users see multiple "geode" signatures and can't tell which are real.
 
@@ -144,6 +144,7 @@ overworld:
   enabled: true
   base-blocks: [STONE, DEEPSLATE, GRANITE, DIORITE, ANDESITE, TUFF]
   deepslate-y-threshold: 0       # fallback only, see Host rock below
+  ice-cave-pockets: true         # see Ice caves below
   fake-ores:
     DIAMOND_ORE:
       stone-variant: DIAMOND_ORE
@@ -164,12 +165,14 @@ overworld:
 ### Host rock
 
 Vanilla decides where an ore may sit, and a client can see that rock. Ore features replace
-`#minecraft:stone_ore_replaceables` (stone, granite, diorite, andesite) and
-`#minecraft:deepslate_ore_replaceables` (deepslate, tuff); in the nether, gold and quartz are a
+`#minecraft:stone_ore_replaceables` (stone, granite, diorite, andesite),
+`#minecraft:deepslate_ore_replaceables` (deepslate) and
+`#minecraft:height_specific_ore_replaceables` (tuff); in the nether, gold and quartz are a
 block match on netherrack alone while ancient debris uses `#minecraft:base_stone_nether`
 (netherrack, basalt, blackstone). Every fake ore this plugin sends obeys the same rule, and the
-ore state follows the rock rather than the Y level, so deepslate and tuff always carry the
-`DEEPSLATE_` variant and the other four never do.
+ore state follows the rock: deepslate always carries the `DEEPSLATE_` variant, stone, granite,
+diorite and andesite never do, and tuff takes the plain ore from y 4 up and the `DEEPSLATE_` one
+below (Minecraft 26.4; the limit was y 0 in 26.3).
 
 Getting this wrong is fatal in both directions:
 
@@ -186,6 +189,18 @@ Getting this wrong is fatal in both directions:
 `general.enforce-vanilla-ore-hosts: true` (default) repairs the lists on load and logs what it changed.
 Set it to `false` only for a world whose generator places ore somewhere else; then `base-blocks`
 and the per-ore `hosts:` lists are used exactly as written.
+
+### Ice caves (26.4)
+
+The `ice_caves` biome is mostly packed ice and calcite, and no ore feature turns those blocks into
+ore. Each ore feature of the biome first replaces the ice with a pocket of stone (deepslate below
+y 4), 20 to 50 blocks, and then puts the ore inside. So `PACKED_ICE` and `CALCITE` do not belong in
+`base-blocks`, and an existing config needs no edit.
+
+With `overworld.ice-cave-pockets: true` (the default, also when the key is missing) a fake vein that
+starts in that biome is painted together with such a pocket. Packed ice and calcite outside the
+biome (icebergs, ice spikes, igloos, geodes, builds) are never painted. It works in `VEINS` mode; in
+`DENSITY` and `PERCENT` mode the ice is left alone and only rock receives fakes.
 
 ### Y-Level Ore Distribution (matches the vanilla placed features)
 

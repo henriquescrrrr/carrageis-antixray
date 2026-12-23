@@ -138,7 +138,9 @@ public final class BlockSender {
                 boolean isNether = world.getEnvironment() == World.Environment.NETHER;
                 Set<Material> baseBlocks = isNether
                         ? config.getNetherBaseBlocks() : config.getOverworldBaseBlocks();
-                if (!baseBlocks.contains(loc.getBlock().getType())) {
+                Material real = loc.getBlock().getType();
+                if (!baseBlocks.contains(real) && (isNether || !config.isIceCavePockets()
+                        || !ConfigManager.ICE_CAVE_POCKET_HOSTS.contains(real))) {
                     if (staleSpoofHandler != null) {
                         staleSpoofHandler.onStaleSpoof(change.playerId(), change.worldId(),
                                 new BlockPos(change.x(), change.y(), change.z()));

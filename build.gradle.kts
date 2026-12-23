@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "pt.henrique"
-version = "2.1.0"
+version = "2.2.0"
 
 repositories {
     mavenCentral()
@@ -13,7 +13,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly("io.papermc.paper:paper-api:26.3.build.140-beta")
+    compileOnly("io.papermc.paper:paper-api:26.4.build.71-alpha")
 }
 
 java {
@@ -22,7 +22,7 @@ java {
 
 tasks {
     runServer {
-        minecraftVersion("26.3")
+        minecraftVersion("26.4")
     }
 
     compileJava {

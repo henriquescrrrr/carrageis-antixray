@@ -1,7 +1,7 @@
 name: AntiXRAY
 version: '${version}'
 main: pt.henrique.antiXRAY.AntiXRAY
-api-version: "26.3"
+api-version: "26.4"
 description: Custom anti-xray plugin using ghost ore obfuscation to prevent X-Ray cheats.
 author: henrique
 softdepend: [PlayerSettings]

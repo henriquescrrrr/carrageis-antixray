@@ -2,6 +2,7 @@ package pt.henrique.antiXRAY.scanner;
 
 import org.bukkit.ChunkSnapshot;
 import org.bukkit.Material;
+import org.bukkit.block.Biome;
 import pt.henrique.antiXRAY.config.ConfigManager;
 
 import java.util.ArrayList;
@@ -13,7 +14,8 @@ import java.util.Set;
  * A block is eligible if:
  * - It is one of the configured base blocks: the rock a vanilla ore feature can replace,
  *   stone/granite/diorite/andesite/deepslate/tuff in the overworld and
- *   netherrack/basalt/blackstone in the nether
+ *   netherrack/basalt/blackstone in the nether. In a chunk with the ice_caves biome,
+ *   packed ice and calcite too: a fake vein there replaces them together with its pocket
  * - It is NOT exposed (no adjacent face touches air/water/lava as configured)
  *
  * This means fake ores ONLY exist where a player cannot see them without X-Ray.
@@ -35,9 +37,17 @@ public final class ChunkScanner {
      * a fake ore must never be placed where the plugin cannot prove it is hidden,
      * otherwise a stone face against a cave in the adjacent chunk would receive a
      * fake ore that a legit player inside that cave can see.
+     *
+     * {@code iceCaves} says that the chunk holds the ice_caves biome and that the center
+     * snapshot was taken with biomes; reading a biome from it is an error otherwise.
      */
     public record Neighborhood(ChunkSnapshot center, ChunkSnapshot west, ChunkSnapshot east,
-                               ChunkSnapshot north, ChunkSnapshot south) {
+                               ChunkSnapshot north, ChunkSnapshot south, boolean iceCaves) {
+
+        /** Whether local coords of the center chunk are in the ice_caves biome. */
+        public boolean isIceCave(int x, int y, int z) {
+            return iceCaves && Biome.ICE_CAVES.equals(center.getBiome(x, y, z));
+        }
 
         /**
          * Block type at local coords of the center chunk. x/z may exceed 0..15 by
@@ -85,7 +95,8 @@ public final class ChunkScanner {
             for (int sx = 0; sx < 16; sx++) {
                 for (int sz = 0; sz < 16; sz++) {
                     Material mat = snapshot.getBlockType(sx, sy, sz);
-                    if (!baseBlocks.contains(mat)) continue;
+                    if (!baseBlocks.contains(mat)
+                            && !(chunk.iceCaves() && ConfigManager.ICE_CAVE_POCKET_HOSTS.contains(mat))) continue;
                     if (isExposed(chunk, sx, sy, sz, minY, maxY)) continue;
                     eligible.add(new BlockPos(chunkWorldX + sx, sy, chunkWorldZ + sz));
                 }

@@ -1,6 +1,7 @@
 package pt.henrique.antiXRAY.service;
 
 import org.bukkit.*;
+import org.bukkit.block.Biome;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 import pt.henrique.antiXRAY.AntiXRAY;
@@ -16,12 +17,16 @@ import pt.henrique.antiXRAY.sender.BlockSender;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 
 /**
  * Central orchestrator for the AntiXray system.
  * Coordinates scanning, caching, and sending of fake ore blocks.
  */
 public final class AntiXrayService {
+
+    /** Size of the vanilla ore feature that lays the rock pocket under every ice cave ore. */
+    private static final int ICE_CAVE_POCKET_SIZE = 20;
 
     private final AntiXRAY plugin;
     private final ConfigManager config;
@@ -224,12 +229,16 @@ public final class AntiXrayService {
         // A missing neighbour makes the border count as exposed (never spoofed).
         Neighborhood neigh;
         try {
+            Chunk chunk = world.getChunkAt(chunkX, chunkZ);
+            // Palette test only. Biomes are copied into the snapshot just for the chunks that need them.
+            boolean iceCaves = !isNether && config.isIceCavePockets() && chunk.contains(Biome.ICE_CAVES);
             neigh = new Neighborhood(
-                    world.getChunkAt(chunkX, chunkZ).getChunkSnapshot(false, false, false),
+                    chunk.getChunkSnapshot(false, iceCaves, false),
                     snapshotIfLoaded(world, chunkX - 1, chunkZ),
                     snapshotIfLoaded(world, chunkX + 1, chunkZ),
                     snapshotIfLoaded(world, chunkX, chunkZ - 1),
-                    snapshotIfLoaded(world, chunkX, chunkZ + 1));
+                    snapshotIfLoaded(world, chunkX, chunkZ + 1),
+                    iceCaves);
         } catch (Exception e) {
             return;
         }
@@ -311,7 +320,7 @@ public final class AntiXrayService {
         Map<BlockPos, Material> result;
         Set<Material> baseBlocks = isNether ? config.getNetherBaseBlocks() : config.getOverworldBaseBlocks();
         if (mode == ConfigManager.PlacementMode.VEINS) {
-            result = computeVeinSpoofedBlocks(eligible, chunkSeed, isNether, snapshot, minY, maxY, selector);
+            result = computeVeinSpoofedBlocks(eligible, chunkSeed, isNether, neigh, minY, maxY, selector);
 
             // Generate fake amethyst geodes in overworld
             if (!isNether && config.isGeodesEnabled()) {
@@ -384,11 +393,13 @@ public final class AntiXrayService {
      * SECOND PRINCIPLE: a vein only grows through, and only replaces, blocks the same ore
      * could replace in vanilla. Host rock is visible to a cheating client, so a fake ore in
      * rock that cannot host it, or a rock that hosts real ore but never a fake one, sorts the
-     * two apart with certainty.
+     * two apart with certainty. A seed in the ice_caves biome goes through
+     * {@link #addIceCaveVein}, which paints the rock pocket vanilla puts around its ore there.
      */
     private Map<BlockPos, Material> computeVeinSpoofedBlocks(List<BlockPos> eligible, long chunkSeed, boolean isNether,
-                                                              ChunkSnapshot snapshot,
+                                                              Neighborhood neigh,
                                                               int minY, int maxY, OreSelector selector) {
+        ChunkSnapshot snapshot = neigh.center();
         // Always a mutable map: the caller merges geode blocks into it.
         Map<BlockPos, Material> result = new HashMap<>();
 
@@ -416,16 +427,25 @@ public final class AntiXrayService {
             // Find a seed position that hasn't been used yet
             BlockPos seedWorld = null;
             BlockPos seedLocal = null;
+            boolean iceCave = false;
             while (seedIndex < eligible.size()) {
                 BlockPos candidate = eligible.get(seedIndex++);
                 BlockPos candidateLocal = new BlockPos(candidate.x() & 15, candidate.y(), candidate.z() & 15);
                 if (!usedLocal.contains(candidateLocal)) {
+                    iceCave = neigh.isIceCave(candidateLocal.x(), candidateLocal.y(), candidateLocal.z());
+                    // Packed ice or calcite outside the biome: an iceberg, a geode, a build.
+                    if (!iceCave && neigh.iceCaves() && !config.getOverworldBaseBlocks().contains(
+                            snapshot.getBlockType(candidateLocal.x(), candidateLocal.y(), candidateLocal.z()))) continue;
                     seedWorld = candidate;
                     seedLocal = candidateLocal;
                     break;
                 }
             }
             if (seedWorld == null) break;
+            if (iceCave) {
+                addIceCaveVein(result, seedLocal, snapshot, eligibleWorldSet, usedLocal, rng, minY, maxY, selector);
+                continue;
+            }
 
             // Select which ore type this vein will be. Both the seed's Y and the rock it
             // sits in restrict the choice, exactly as the feature's height range and target
@@ -452,7 +472,9 @@ public final class AntiXrayService {
             int targetSize = minVein + rng.nextInt(Math.max(1, maxVein - minVein + 1));
 
             // Grow the vein through the blocks this ore may replace, nothing else.
-            List<BlockPos> veinLocal = growVein(seedLocal, targetSize, snapshot, hosts, usedLocal, rng, minY, maxY);
+            List<BlockPos> veinLocal = growVein(seedLocal, targetSize,
+                    pos -> hosts.contains(snapshot.getBlockType(pos.x(), pos.y(), pos.z())),
+                    usedLocal, rng, minY, maxY);
 
             for (BlockPos localPos : veinLocal) {
                 // Convert local chunk coords back to world coords
@@ -463,8 +485,8 @@ public final class AntiXrayService {
                 if (!eligibleWorldSet.contains(worldPos)) continue;
 
                 // The ore state follows the rock being replaced, block by block: a vein
-                // crossing from deepslate into tuff keeps the deepslate variant, one
-                // crossing from stone into granite keeps the plain variant.
+                // crossing from stone into deepslate changes variant, one crossing from
+                // stone into granite keeps the plain variant.
                 Material host = snapshot.getBlockType(localPos.x(), localPos.y(), localPos.z());
                 Material mat = isNether
                         ? netherEntry.variant()
@@ -477,6 +499,102 @@ public final class AntiXrayService {
     }
 
     /**
+     * One fake vein in the ice_caves biome, built the way vanilla builds a real one: a pocket
+     * of stone or deepslate replaces packed ice, calcite and tuff, and the ore goes inside it.
+     * Ore straight into the ice would be provably fake, and no ore there at all would leave
+     * every ore in a pocket provably real. Andesite, diorite and granite keep their look
+     * inside the pocket, because vanilla lays the first two over it afterwards.
+     */
+    private void addIceCaveVein(Map<BlockPos, Material> result, BlockPos seed, ChunkSnapshot snapshot,
+                                Set<BlockPos> eligibleWorldSet, Set<BlockPos> usedLocal, Random rng,
+                                int minY, int maxY, OreSelector selector) {
+        ConfigManager.OreEntry entry = selector.selectIceCaveEntry(rng, seed.y());
+        if (entry == null) return;
+        int targetSize = entry.minVeinSize()
+                + rng.nextInt(Math.max(1, entry.maxVeinSize() - entry.minVeinSize() + 1));
+
+        Set<BlockPos> pocket = iceCavePocket(seed, rng, minY, maxY);
+        Predicate<BlockPos> canHost = pos -> {
+            if (!pocket.contains(pos)) return false;
+            Material real = snapshot.getBlockType(pos.x(), pos.y(), pos.z());
+            return entry.hosts().contains(real) || ConfigManager.ICE_CAVE_POCKET_HOSTS.contains(real);
+        };
+        // The ore starts at the seed, or next to it when the pocket was moved off the chunk border.
+        BlockPos start = null;
+        int best = Integer.MAX_VALUE;
+        for (BlockPos pos : pocket) {
+            int dx = pos.x() - seed.x(), dy = pos.y() - seed.y(), dz = pos.z() - seed.z();
+            int distance = dx * dx + dy * dy + dz * dz;
+            if (distance < best && !usedLocal.contains(pos) && canHost.test(pos)) {
+                best = distance;
+                start = pos;
+            }
+        }
+        if (start == null) return;
+
+        int chunkWorldX = snapshot.getX() << 4;
+        int chunkWorldZ = snapshot.getZ() << 4;
+        for (BlockPos pos : pocket) {
+            Material real = snapshot.getBlockType(pos.x(), pos.y(), pos.z());
+            if (real != Material.TUFF && !ConfigManager.ICE_CAVE_POCKET_HOSTS.contains(real)) continue;
+            BlockPos worldPos = new BlockPos(chunkWorldX + pos.x(), pos.y(), chunkWorldZ + pos.z());
+            // Never over the ore of an earlier vein, never where a player could see it.
+            if (eligibleWorldSet.contains(worldPos)) result.putIfAbsent(worldPos, OreSelector.iceCaveRock(pos.y()));
+        }
+        for (BlockPos pos : growVein(start, targetSize, canHost, usedLocal, rng, minY, maxY)) {
+            BlockPos worldPos = new BlockPos(chunkWorldX + pos.x(), pos.y(), chunkWorldZ + pos.z());
+            if (!eligibleWorldSet.contains(worldPos)) continue;
+            Material host = snapshot.getBlockType(pos.x(), pos.y(), pos.z());
+            result.put(worldPos, OreSelector.iceCaveVariantFor(entry, host, pos.y()));
+        }
+    }
+
+    /**
+     * The shape vanilla's OreFeature gives a feature of size {@link #ICE_CAVE_POCKET_SIZE}: a
+     * row of overlapping spheres along a random horizontal line, 20 to 50 blocks. It is moved
+     * back inside the chunk when it crosses the border, so that no pocket ends in a flat cut.
+     */
+    private static Set<BlockPos> iceCavePocket(BlockPos seed, Random rng, int minY, int maxY) {
+        double angle = rng.nextDouble() * Math.PI;
+        double half = ICE_CAVE_POCKET_SIZE / 8.0;
+        double dirX = Math.sin(angle) * half;
+        double dirZ = Math.cos(angle) * half;
+        double y0 = seed.y() + rng.nextInt(3) - 2;
+        double y1 = seed.y() + rng.nextInt(3) - 2;
+
+        Set<BlockPos> cells = new LinkedHashSet<>();
+        int loX = 0, hiX = 15, loZ = 0, hiZ = 15;
+        for (int i = 0; i < ICE_CAVE_POCKET_SIZE; i++) {
+            double t = (double) i / ICE_CAVE_POCKET_SIZE;
+            double cx = seed.x() + dirX - 2 * dirX * t;
+            double cy = y0 + (y1 - y0) * t;
+            double cz = seed.z() + dirZ - 2 * dirZ * t;
+            double r = ((Math.sin(Math.PI * t) + 1) * rng.nextDouble() * ICE_CAVE_POCKET_SIZE / 16.0 + 1) / 2;
+            for (int x = (int) Math.floor(cx - r); x <= (int) Math.floor(cx + r); x++) {
+                for (int y = (int) Math.floor(cy - r); y <= (int) Math.floor(cy + r); y++) {
+                    for (int z = (int) Math.floor(cz - r); z <= (int) Math.floor(cz + r); z++) {
+                        double dx = x + 0.5 - cx, dy = y + 0.5 - cy, dz = z + 0.5 - cz;
+                        if (dx * dx + dy * dy + dz * dz >= r * r) continue;
+                        cells.add(new BlockPos(x, y, z));
+                        loX = Math.min(loX, x);
+                        hiX = Math.max(hiX, x);
+                        loZ = Math.min(loZ, z);
+                        hiZ = Math.max(hiZ, z);
+                    }
+                }
+            }
+        }
+        // The pocket is at most 9 blocks long, so it crosses one side at most on each axis.
+        int moveX = -loX + 15 - hiX;
+        int moveZ = -loZ + 15 - hiZ;
+        Set<BlockPos> pocket = new LinkedHashSet<>();
+        for (BlockPos c : cells) {
+            if (c.y() >= minY && c.y() < maxY) pocket.add(new BlockPos(c.x() + moveX, c.y(), c.z() + moveZ));
+        }
+        return pocket;
+    }
+
+    /**
      * Grow a vein from a seed position by expanding to adjacent host blocks in the chunk.
      * Uses a random BFS approach similar to vanilla ore generation.
      * Growth expands into any block this ore may replace, so vein shapes are realistic and
@@ -486,7 +604,7 @@ public final class AntiXrayService {
      * All coordinates are LOCAL chunk coords (x: 0-15, z: 0-15, y: world Y).
      */
     private List<BlockPos> growVein(BlockPos seed, int targetSize,
-                                     ChunkSnapshot snapshot, Set<Material> hosts,
+                                     Predicate<BlockPos> canHost,
                                      Set<BlockPos> used, Random rng,
                                      int minY, int maxY) {
         List<BlockPos> vein = new ArrayList<>();
@@ -498,14 +616,14 @@ public final class AntiXrayService {
         visited.add(seed);
 
         // Seed neighbors into frontier
-        addNeighborsToFrontier(seed, visited, used, frontier, snapshot, hosts, minY, maxY);
+        addNeighborsToFrontier(seed, visited, used, frontier, canHost, minY, maxY);
 
         while (vein.size() < targetSize && !frontier.isEmpty()) {
             int idx = rng.nextInt(frontier.size());
             BlockPos next = frontier.remove(idx);
             vein.add(next);
             used.add(next);
-            addNeighborsToFrontier(next, visited, used, frontier, snapshot, hosts, minY, maxY);
+            addNeighborsToFrontier(next, visited, used, frontier, canHost, minY, maxY);
         }
 
         return vein;
@@ -514,11 +632,11 @@ public final class AntiXrayService {
     /**
      * Add valid neighbors of a position to the frontier list.
      * A neighbor is valid if it's within chunk bounds, not already visited/used,
-     * and its block type in the snapshot is a host this ore may replace.
+     * and the ore may replace the block there.
      */
     private void addNeighborsToFrontier(BlockPos pos, Set<BlockPos> visited, Set<BlockPos> used,
                                          List<BlockPos> frontier,
-                                         ChunkSnapshot snapshot, Set<Material> hosts,
+                                         Predicate<BlockPos> canHost,
                                          int minY, int maxY) {
         int[][] offsets = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
         for (int[] off : offsets) {
@@ -534,7 +652,7 @@ public final class AntiXrayService {
             visited.add(neighbor);
 
             // Any host block is a valid growth target — not just hidden ones
-            if (hosts.contains(snapshot.getBlockType(nx, ny, nz))) {
+            if (canHost.test(neighbor)) {
                 frontier.add(neighbor);
             }
         }
@@ -567,6 +685,9 @@ public final class AntiXrayService {
         int cx = rng.nextInt(16);
         int cy = geodMinY + rng.nextInt(geodMaxY - geodMinY);
         int cz = rng.nextInt(16);
+        // Only base rock is painted, so in an ice cave the shell would stop at the ice.
+        // Vanilla drops a geode that starts in packed ice (#geode_invalid_blocks).
+        if (neigh.isIceCave(cx, cy, cz)) return Collections.emptyMap();
 
         int outerR = config.getGeodeMinRadius() + rng.nextInt(
                 Math.max(1, config.getGeodeMaxRadius() - config.getGeodeMinRadius() + 1));

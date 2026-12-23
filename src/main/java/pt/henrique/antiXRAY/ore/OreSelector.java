@@ -61,7 +61,8 @@ public final class OreSelector {
      * The ore state a vanilla feature would leave in this host block: the DEEPSLATE_
      * variant inside {@code #deepslate_ore_replaceables}, the plain one inside
      * {@code #stone_ore_replaceables}, and inside {@code #height_specific_ore_replaceables}
-     * (tuff, from 26.3) the plain one at y 0 and above and the DEEPSLATE_ one below.
+     * (tuff, from 26.3) the plain one from {@link ConfigManager#HEIGHT_SPECIFIC_PLAIN_MIN_Y}
+     * up and the DEEPSLATE_ one below.
      * The Y threshold is only a fallback for hosts outside every tag, which exist only
      * when enforce-vanilla-ore-hosts is off.
      */
@@ -76,15 +77,43 @@ public final class OreSelector {
         return y < deepslateYThreshold ? entry.deepslateVariant() : entry.stoneVariant();
     }
 
+    /** The rock an ice cave ore feature puts around its ore at this height. */
+    public static Material iceCaveRock(int y) {
+        return y >= ConfigManager.HEIGHT_SPECIFIC_PLAIN_MIN_Y ? Material.STONE : Material.DEEPSLATE;
+    }
+
+    /**
+     * The ore state in the ice_caves biome. Andesite and diorite are placed there after the
+     * ores, over the finished pocket, so ore inside them has the variant of the pocket rock
+     * at that height and not the plain one they give everywhere else.
+     */
+    public static Material iceCaveVariantFor(ConfigManager.OreEntry entry, Material host, int y) {
+        Material rock = host == Material.STONE || host == Material.DEEPSLATE ? host : iceCaveRock(y);
+        return rock == Material.STONE ? entry.stoneVariant() : entry.deepslateVariant();
+    }
+
     /**
      * Select a random overworld OreEntry that can generate at this Y inside this host
      * block. Returns null when no configured ore qualifies.
      */
     public ConfigManager.OreEntry selectOverworldEntry(Random rng, int y, Material host) {
+        return selectOverworldEntry(rng, y, host, false);
+    }
+
+    /**
+     * Select a random ore for a pocket in the ice_caves biome: the same ores and heights as
+     * elsewhere, without emerald, which the biome does not generate.
+     */
+    public ConfigManager.OreEntry selectIceCaveEntry(Random rng, int y) {
+        return selectOverworldEntry(rng, y, iceCaveRock(y), true);
+    }
+
+    private ConfigManager.OreEntry selectOverworldEntry(Random rng, int y, Material host, boolean iceCave) {
         if (overworldEntryTotalWeight == 0) return null;
         int totalWeight = 0;
         List<WeightedOreEntry> filtered = new ArrayList<>();
         for (WeightedOreEntry e : overworldOreEntries) {
+            if (iceCave && e.entry().stoneVariant() == Material.EMERALD_ORE) continue;
             if (y < e.entry().minY() || y > e.entry().maxY()) continue;
             if (!e.entry().hosts().contains(host)) continue;
             totalWeight += e.entry().weight();

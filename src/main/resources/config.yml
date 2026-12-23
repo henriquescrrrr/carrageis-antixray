@@ -40,6 +40,8 @@ overworld:
   #   - a rock that hosts real ore but never a fake one makes every ore in it provably REAL.
   # 26.2 added SULFUR and CINNABAR. They are bulk terrain from the noise router, no ore feature
   # targets them, and adding them here would break the plugin. Do not add them.
+  # The same goes for PACKED_ICE and CALCITE from the 26.4 ice caves: no feature turns them
+  # into ore. See ice-cave-pockets below.
   # general.enforce-vanilla-ore-hosts repairs this list on load; turn it off only for custom
   # worldgen that places ore somewhere else.
   base-blocks:
@@ -51,9 +53,15 @@ overworld:
     - TUFF
   # Fallback only, for host blocks outside both vanilla tags (possible when
   # enforce-vanilla-ore-hosts is false). Otherwise the variant follows the rock being
-  # replaced: deepslate takes DEEPSLATE_*, tuff takes the plain ore at y 0 and above and
-  # DEEPSLATE_* below (26.3), the other four take the plain ore.
+  # replaced: deepslate takes DEEPSLATE_*, tuff takes the plain ore at y 4 and above and
+  # DEEPSLATE_* below (26.4; it was y 0 in 26.3), the other four take the plain ore.
   deepslate-y-threshold: 0
+  # In the ice_caves biome (26.4) vanilla replaces packed ice and calcite with a small pocket
+  # of stone, or deepslate below y 4, and puts the ore inside it. With this on, fake veins
+  # there are painted with the same pocket, so ore in the ice can be fake too. It applies to
+  # that biome only (never to icebergs, ice spikes, geodes or builds elsewhere) and only to
+  # placement mode VEINS. A config without this key uses true.
+  ice-cave-pockets: true
   # Y ranges below match the vanilla placed features, so no depth band contains real ore
   # without fake ore or the reverse.
   fake-ores:
